@@ -1,0 +1,58 @@
+name: PocketAERO APK bauen
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Quellcode holen
+        run: |
+          git clone https://github.com/SarahRoseLives/PocketAERO src
+          git -C src checkout 8eadd4c9ce61d1e11a5954ba6770f126e30b4916
+          git clone https://github.com/jontio/libaeroambe
+          git -C libaeroambe checkout df7eebf17ca6396cc545bff4869dbeccc1e7dfcd
+
+      - name: Fehlende Teile ergaenzen
+        run: |
+          CPP=src/android/app/src/main/cpp
+          # 1) AMBE-Sprachbibliothek: Original verweist auf /home/rose/...
+          cp -r libaeroambe/mbelib-master "$CPP/mbelib"
+          sed -i 's#set(MBELIB_DIR "/home/rose[^"]*")#set(MBELIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mbelib")#' "$CPP/CMakeLists.txt"
+          # 2) libacars: generierte config.h fehlt im Original
+          printf '%s\n' '#ifndef _CONFIG_H' '#define _CONFIG_H' '#define WITH_ZLIB' '#define HAVE_STRSEP' '#define LFIND_NMEMB_SIZE_SIZE_T' '#define HAVE_SYS_TIME_H' '#define HAVE_UNISTD_H' '#endif' > "$CPP/libacars/libacars/config.h"
+          # 3) Der private Signaturschluessel fehlt: Debug-Schluessel verwenden
+          sed -i 's#signingConfig = signingConfigs.getByName("release")#signingConfig = signingConfigs.getByName("debug")#' src/android/app/build.gradle.kts
+          if grep -rn '/home/rose' src/android; then exit 1; fi
+          grep -q 'getByName("debug")' src/android/app/build.gradle.kts
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Flutter und Android-Werkzeuge installieren
+        run: |
+          git clone --depth 1 -b 3.38.1 https://github.com/flutter/flutter "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36"
+
+      - name: APK bauen
+        working-directory: src
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketAERO-APK
+          path: src/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
